@@ -656,3 +656,28 @@ select.input:hover {
     opacity: 0.35;
   }
 }
+
+/* Score choice: a bordered radio row, highlighted when picked (no radio primitive in Luma). */
+.score-option {
+  display: flex;
+  gap: 0.625rem;
+  align-items: flex-start;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--sand-20);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  font-size: var(--font-size-sm);
+  color: var(--sand-60);
+}
+.score-option:hover {
+  background: var(--sand-10);
+}
+.score-option:has(input:checked) {
+  border-color: var(--sand-70);
+  background: var(--sand-10);
+  color: var(--sand-80);
+}
+.score-option input {
+  accent-color: var(--sand-80);
+  margin-top: 0.2rem;
+}

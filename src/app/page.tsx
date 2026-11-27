@@ -1,6 +1,6 @@
-import { and, gte, lte, eq, isNull, isNotNull, asc, desc, inArray } from "drizzle-orm";
+import { and, gte, lte, eq, isNotNull, asc, desc, inArray, count } from "drizzle-orm";
 import { db } from "@/db";
-import { deliveredTasks, codeAudits, auditTasks, quarterTargets, bugRateTargets, cardMoves } from "@/db/schema";
+import { deliveredTasks, codeAudits, auditTasks, quarterTargets, bugRateTargets, cardMoves, daysOff } from "@/db/schema";
 import {
   getCurrentQuarterRange,
   parseDateRange,
@@ -12,8 +12,8 @@ import {
   quarterLabel,
   quarterDays,
   dayNumberSince,
-  weekdaysBetween,
   untilToday,
+  daysAgo,
 } from "@/lib/quarter";
 import { BUG_CAPS, TASK_SIZES, taskSize } from "@/lib/targets";
 import { BreakdownTable } from "@/components/BreakdownTable";
@@ -23,7 +23,10 @@ import { NeedsAttention } from "@/components/NeedsAttention";
 import { cardCreatedAt, cycleTime, type Move } from "@/lib/cycle";
 import { summarize, formatRate } from "@/lib/stats";
 import { VolumeChart } from "@/components/VolumeChart";
-import { AuditsChart } from "@/components/AuditsChart";
+import { AuditsChart, type AuditPoint } from "@/components/AuditsChart";
+import { DeliveryQualityTable } from "@/components/DeliveryQualityTable";
+import { TALK_BELOW, summarizeScores, totalScore } from "@/lib/quality";
+import { availableDays, projectPace } from "@/lib/daysoff";
 import { CapBar } from "@/components/CapBar";
 import { SyncButton } from "@/components/SyncButton";
 import { SeverityDropdown } from "@/components/SeverityDropdown";
@@ -36,6 +39,12 @@ import { BugRateTargets } from "@/components/BugRateTargets";
 
 export const dynamic = "force-dynamic";
 
+// A reviewed ticket's scores, or null when it wasn't scored.
+const scoreOf = (c: { understanding: number | null; buildQuality: number | null; scopeThinking: number | null }) =>
+  c.understanding != null && c.buildQuality != null && c.scopeThinking != null
+    ? { understanding: c.understanding, buildQuality: c.buildQuality, scopeThinking: c.scopeThinking }
+    : null;
+
 export default async function DashboardPage({
   searchParams,
 }: {
@@ -47,84 +56,80 @@ export default async function DashboardPage({
   const endStr = toDateStr(end);
   const label = formatRangeLabel(start, end);
 
-  const [tasksInRange, unclassifiedBugs, classifiedBugs, auditsInRange, causeOptions] = await Promise.all([
-    db
-      .select()
-      .from(deliveredTasks)
-      .where(and(gte(deliveredTasks.deliveredAt, startStr), lte(deliveredTasks.deliveredAt, endStr))),
-    db
-      .select()
-      .from(deliveredTasks)
-      .where(
-        and(
-          eq(deliveredTasks.isBug, true),
-          isNull(deliveredTasks.severity),
-          gte(deliveredTasks.deliveredAt, startStr),
-          lte(deliveredTasks.deliveredAt, endStr)
-        )
-      )
-      .orderBy(asc(deliveredTasks.deliveredAt)),
-    db
-      .select()
-      .from(deliveredTasks)
-      .where(
-        and(
-          eq(deliveredTasks.isBug, true),
-          isNotNull(deliveredTasks.severity),
-          gte(deliveredTasks.deliveredAt, startStr),
-          lte(deliveredTasks.deliveredAt, endStr)
-        )
-      )
-      .orderBy(desc(deliveredTasks.deliveredAt)),
-    db
-      .select()
-      .from(codeAudits)
-      .where(and(gte(codeAudits.auditDate, startStr), lte(codeAudits.auditDate, endStr)))
-      .orderBy(asc(codeAudits.auditDate)),
-    db
-      .select({
-        id: deliveredTasks.id,
-        name: deliveredTasks.name,
-        assignee: deliveredTasks.assignee,
-        deliveredAt: deliveredTasks.deliveredAt,
-      })
-      .from(deliveredTasks)
-      .orderBy(desc(deliveredTasks.deliveredAt)),
-  ]);
-
   const DAY_MS = 86_400_000;
   const quarter = getCurrentQuarterRange(start);
   const previousQuarter = getCurrentQuarterRange(new Date(quarter.start.getTime() - DAY_MS));
   const targetQuarter = quarterKey(start);
   const targetQuarterLabel = quarterLabel(targetQuarter);
   const prevQuarterKey = quarterKey(previousQuarter.start);
-  const rangeCardIds = tasksInRange.map((t) => t.trelloCardId);
+  const inRange = (col: typeof deliveredTasks.deliveredAt) => and(gte(col, startStr), lte(col, endStr));
 
-  const [allTargetRows, bugTargetRows, quarterTasks, moves] = await Promise.all([
-    db.select().from(quarterTargets).where(inArray(quarterTargets.quarter, [targetQuarter, prevQuarterKey])),
-    db.select().from(bugRateTargets).where(eq(bugRateTargets.quarter, targetQuarter)),
-    db
-      .select()
-      .from(deliveredTasks)
-      .where(
-        and(
-          gte(deliveredTasks.deliveredAt, toDateStr(previousQuarter.start)),
-          lte(deliveredTasks.deliveredAt, toDateStr(quarter.end))
-        )
-      ),
-    rangeCardIds.length
-      ? db
-          .select({
-            cardId: cardMoves.trelloCardId,
-            fromList: cardMoves.fromList,
-            toList: cardMoves.toList,
-            toListId: cardMoves.toListId,
-            movedAt: cardMoves.movedAt,
-          })
-          .from(cardMoves)
-          .where(inArray(cardMoves.trelloCardId, rangeCardIds))
-      : Promise.resolve([]),
-  ]);
+  // Everything in one round trip: neon-http sends a batch as a single request.
+  const [tasksInRange, auditsInRange, causeOptions, allTargetRows, bugTargetRows, quarterTasks, moves, auditTickets, bugsCausedBy, offs] =
+    await db.batch([
+      db.select().from(deliveredTasks).where(inRange(deliveredTasks.deliveredAt)),
+      db
+        .select()
+        .from(codeAudits)
+        .where(and(gte(codeAudits.auditDate, startStr), lte(codeAudits.auditDate, endStr)))
+        .orderBy(asc(codeAudits.auditDate)),
+      db
+        .select({
+          id: deliveredTasks.id,
+          name: deliveredTasks.name,
+          assignee: deliveredTasks.assignee,
+          deliveredAt: deliveredTasks.deliveredAt,
+        })
+        .from(deliveredTasks)
+        .orderBy(desc(deliveredTasks.deliveredAt)),
+      db.select().from(quarterTargets).where(inArray(quarterTargets.quarter, [targetQuarter, prevQuarterKey])),
+      db.select().from(bugRateTargets).where(eq(bugRateTargets.quarter, targetQuarter)),
+      db
+        .select()
+        .from(deliveredTasks)
+        .where(
+          and(
+            gte(deliveredTasks.deliveredAt, toDateStr(previousQuarter.start)),
+            lte(deliveredTasks.deliveredAt, toDateStr(quarter.end))
+          )
+        ),
+      // Trello moves of the cards delivered in this period, for cycle time.
+      db
+        .select({
+          cardId: cardMoves.trelloCardId,
+          fromList: cardMoves.fromList,
+          toList: cardMoves.toList,
+          toListId: cardMoves.toListId,
+          movedAt: cardMoves.movedAt,
+        })
+        .from(cardMoves)
+        .innerJoin(deliveredTasks, eq(cardMoves.trelloCardId, deliveredTasks.trelloCardId))
+        .where(inRange(deliveredTasks.deliveredAt)),
+      // Every ticket ever reviewed in a code audit (a few per week, so small).
+      db
+        .select({
+          card: auditTasks,
+          auditDate: codeAudits.auditDate,
+          name: deliveredTasks.name,
+          developer: deliveredTasks.assignee,
+        })
+        .from(auditTasks)
+        .innerJoin(codeAudits, eq(auditTasks.auditId, codeAudits.id))
+        .innerJoin(deliveredTasks, eq(auditTasks.taskId, deliveredTasks.id)),
+      // How many bugs each task caused, from the "Caused by" links.
+      db
+        .select({ taskId: deliveredTasks.causedByTaskId, bugs: count() })
+        .from(deliveredTasks)
+        .where(and(eq(deliveredTasks.isBug, true), isNotNull(deliveredTasks.causedByTaskId)))
+        .groupBy(deliveredTasks.causedByTaskId),
+      db.select().from(daysOff),
+    ]);
+  const unclassifiedBugs = tasksInRange
+    .filter((t) => t.isBug && !t.severity)
+    .sort((a, b) => a.deliveredAt.localeCompare(b.deliveredAt));
+  const classifiedBugs = tasksInRange
+    .filter((t) => t.isBug && t.severity)
+    .sort((a, b) => b.deliveredAt.localeCompare(a.deliveredAt));
   const targetRows = allTargetRows.filter((r) => r.quarter === targetQuarter);
 
   // Pace: current speed projected to the quarter's end. Only for the whole current quarter,
@@ -134,7 +139,8 @@ export default async function DashboardPage({
   const isWholeQuarter = startStr === toDateStr(quarter.start) && endStr === toDateStr(quarter.end);
   const isCurrentQuarter = elapsedDays >= 1 && elapsedDays <= daysInQuarter;
   const showPace = isWholeQuarter && isCurrentQuarter && elapsedDays >= 14;
-  const pace = (points: number) => (showPace ? Math.round((points / elapsedDays) * daysInQuarter) : null);
+  const pace = (points: number, assignee?: string) =>
+    showPace ? projectPace(points, offs, quarter.start, quarter.end, untilToday(quarter.end), assignee) : null;
 
   // Volume: weekly points stacked by assignee
   const assignees = [...new Set(tasksInRange.map((t) => t.assignee))].sort();
@@ -155,15 +161,20 @@ export default async function DashboardPage({
   }
   const targetByAssignee = new Map(targetRows.map((r) => [r.assignee, r.target]));
   const knownAssignees = [...new Set(causeOptions.map((t) => t.assignee))].filter((a) => a !== "Unassigned").sort();
-  // Working days (Mon–Fri) in the selected period that have happened so far.
-  const rangeWorkingDays = weekdaysBetween(start, untilToday(end));
-  const perDay = (points: number) => (rangeWorkingDays > 0 ? points / rangeWorkingDays : null);
+  // Working days (Mon–Fri) in the selected period that have happened so far, minus public holidays
+  // and, per developer, their own leave.
+  const workingDaysFor = (assignee?: string) => availableDays(offs, start, untilToday(end), assignee);
+  const rangeWorkingDays = workingDaysFor();
+  const perDay = (points: number, assignee?: string) => {
+    const days = workingDaysFor(assignee);
+    return days > 0 ? points / days : null;
+  };
   const targetTableRows = knownAssignees.map((assignee) => ({
     assignee,
     points: pointsByAssignee.get(assignee) ?? 0,
     target: targetByAssignee.get(assignee) ?? null,
-    pace: pace(pointsByAssignee.get(assignee) ?? 0),
-    perDay: perDay(pointsByAssignee.get(assignee) ?? 0),
+    pace: pace(pointsByAssignee.get(assignee) ?? 0, assignee),
+    perDay: perDay(pointsByAssignee.get(assignee) ?? 0, assignee),
   }));
   const teamPace = pace(rangeTotal);
   const teamPerDay = perDay(rangeTotal);
@@ -245,26 +256,39 @@ export default async function DashboardPage({
     const rows = allTargetRows.filter((r) => r.quarter === q && (name === undefined || r.assignee === name));
     return rows.length ? rows.reduce((sum, r) => sum + r.target, 0) : null;
   };
-  const currentDays = weekdaysBetween(quarter.start, untilToday(quarter.end));
-  const previousDays = weekdaysBetween(previousQuarter.start, previousQuarter.end);
+  const daysIn = (q: { start: Date; end: Date }, name?: string) => availableDays(offs, q.start, untilToday(q.end), name);
+  const currentDays = daysIn(quarter);
+  const previousDays = daysIn(previousQuarter);
+  // Average Delivery Quality Score (out of 9) for the scored tickets reviewed in quarter q.
+  const qualityIn = (q: { start: Date; end: Date }, name?: string) =>
+    summarizeScores(
+      auditTickets
+        .filter((r) => r.auditDate >= toDateStr(q.start) && r.auditDate <= toDateStr(q.end))
+        .filter((r) => name === undefined || r.developer === name)
+        .flatMap((r) => scoreOf(r.card) ?? [])
+    ).total;
+  const withQuality = (tasks: typeof currentTasks, days: number, q: { start: Date; end: Date }, name?: string) => ({
+    ...summarize(tasks, days),
+    quality: qualityIn(q, name),
+  });
   const comparisonLines = [
     ...knownAssignees.map((name) => ({
       name,
-      current: summarize(currentTasks.filter((t) => t.assignee === name), currentDays),
-      previous: summarize(previousTasks.filter((t) => t.assignee === name), previousDays),
+      current: withQuality(currentTasks.filter((t) => t.assignee === name), daysIn(quarter, name), quarter, name),
+      previous: withQuality(previousTasks.filter((t) => t.assignee === name), daysIn(previousQuarter, name), previousQuarter, name),
       target: targetFor(targetQuarter, name),
       previousTarget: targetFor(prevQuarterKey, name),
     })),
     {
       name: "Team",
-      current: summarize(currentTasks, currentDays),
-      previous: summarize(previousTasks, previousDays),
+      current: withQuality(currentTasks, currentDays, quarter),
+      previous: withQuality(previousTasks, previousDays, previousQuarter),
       target: targetFor(targetQuarter),
       previousTarget: targetFor(prevQuarterKey),
     },
   ];
 
-  const attention = [
+  const attention: { label: string; singular: string; tasks: { id: number; name: string }[] }[] = [
     { label: "tasks without points", singular: "task without points", tasks: tasksInRange.filter((t) => t.points == null) },
     {
       label: "cards without a developer name",
@@ -274,27 +298,80 @@ export default async function DashboardPage({
     { label: "bugs without a severity", singular: "bug without a severity", tasks: unclassifiedBugs },
   ];
 
-  // Best practices: audits
-  const auditsData = auditsInRange.map((a) => ({
+  // Best practices chart and Delivery Quality Score, both from the code audits and the tickets reviewed in them.
+  const reviewedInRange = auditTickets.filter((r) => r.auditDate >= startStr && r.auditDate <= endStr);
+  const lastReviewed = new Map<string, string>();
+  for (const r of auditTickets) {
+    if (r.card.understanding == null) continue;
+    if (r.auditDate > (lastReviewed.get(r.developer) ?? "")) lastReviewed.set(r.developer, r.auditDate);
+  }
+
+  const auditsData: AuditPoint[] = auditsInRange.map((a) => ({
     id: a.id,
     date: a.auditDate,
     major: a.majorCount,
     minor: a.minorCount,
     notes: a.notes,
+    tasks: reviewedInRange
+      .filter((r) => r.card.auditId === a.id)
+      .map((r) => {
+        const score = scoreOf(r.card);
+        return { name: r.name, assignee: r.developer, note: score ? `${totalScore(score)} / 9` : "Not scored" };
+      }),
   }));
-  const auditTaskLinks = auditsInRange.length
-    ? await db
-        .select({
-          linkId: auditTasks.id,
-          auditId: auditTasks.auditId,
-          taskId: auditTasks.taskId,
-          taskName: deliveredTasks.name,
-          taskAssignee: deliveredTasks.assignee,
-        })
-        .from(auditTasks)
-        .innerJoin(deliveredTasks, eq(auditTasks.taskId, deliveredTasks.id))
-        .where(inArray(auditTasks.auditId, auditsInRange.map((a) => a.id)))
-    : [];
+  const scored = reviewedInRange.flatMap((r) => {
+    const score = scoreOf(r.card);
+    return score ? [{ developer: r.developer, card: score }] : [];
+  });
+
+  const qualityDevelopers = [
+    ...knownAssignees,
+    ...new Set(scored.map((s) => s.developer).filter((d) => !knownAssignees.includes(d))),
+  ];
+  // Review coverage: of the Major tasks delivered in this period, how many were looked at in any audit.
+  const reviewedTaskIds = new Set(auditTickets.map((r) => r.card.taskId));
+  const majorTasks = tasksInRange.filter((t) => taskSize(t.points) === "Major");
+  const qualityRows = qualityDevelopers.map((name) => {
+    const major = majorTasks.filter((t) => t.assignee === name);
+    return {
+      name,
+      cards: scored.filter((s) => s.developer === name).map((s) => s.card),
+      lastReviewed: lastReviewed.get(name) ?? null,
+      majorDelivered: major.length,
+      majorReviewed: major.filter((t) => reviewedTaskIds.has(t.id)).length,
+    };
+  });
+
+  // Does the score predict bugs? All scored tickets ever, split by whether a bug was traced back to them.
+  const bugsByTask = new Map(bugsCausedBy.map((b) => [b.taskId, b.bugs]));
+  const scoredEver = auditTickets.flatMap((r) => {
+    const score = scoreOf(r.card);
+    return score ? [{ ...score, causedBugs: (bugsByTask.get(r.card.taskId) ?? 0) > 0 }] : [];
+  });
+  const withBugs = summarizeScores(scoredEver.filter((t) => t.causedBugs));
+  const withoutBugs = summarizeScores(scoredEver.filter((t) => !t.causedBugs));
+  const lowScores = scored.filter((s) => totalScore(s.card) < TALK_BELOW).length;
+
+  // Who has delivered in the last 3 weeks but hasn't had a scored review in that time.
+  const REVIEW_GAP_DAYS = 21;
+  const since = daysAgo(REVIEW_GAP_DAYS);
+  const reviewGaps = knownAssignees
+    .filter((name) => causeOptions.some((t) => t.assignee === name && t.deliveredAt >= since))
+    .filter((name) => (lastReviewed.get(name) ?? "") < since)
+    .map((name, i) => ({
+      id: -1 - i,
+      name: lastReviewed.has(name) ? `${name}: last scored review ${lastReviewed.get(name)}` : `${name}: never had a scored review`,
+    }));
+  const lowScoreTickets = reviewedInRange.flatMap((r) => {
+    const score = scoreOf(r.card);
+    return score && totalScore(score) < TALK_BELOW
+      ? [{ id: r.card.id, name: `${r.name} (${totalScore(score)} / 9, reviewed ${r.auditDate})` }]
+      : [];
+  });
+  attention.push(
+    { label: "developers not reviewed in 3+ weeks", singular: "developer not reviewed in 3+ weeks", tasks: reviewGaps },
+    { label: "tickets scored below 6", singular: "ticket scored below 6", tasks: lowScoreTickets }
+  );
 
   return (
     <main className="mx-auto max-w-5xl px-6 py-10">
@@ -333,8 +410,9 @@ export default async function DashboardPage({
         )}
         {rangeWorkingDays > 0 && (
           <p className="body-small" style={{ flexBasis: "100%", color: "var(--sand-40)", fontSize: "var(--font-size-xxs)" }}>
-            Points per working day uses {rangeWorkingDays} working {rangeWorkingDays === 1 ? "day" : "days"} in this
-            period so far, counting Monday to Friday. Leave and public holidays are not excluded.
+            Points per working day uses {rangeWorkingDays} working {rangeWorkingDays === 1 ? "day" : "days"}{" "}in this
+            period so far: Monday to Friday, minus public holidays. Each developer&rsquo;s own figures also leave out
+            their leave. <a href="/days-off" style={{ textDecoration: "underline" }}>Log leave and holidays</a>
           </p>
         )}
       </div>
@@ -436,9 +514,40 @@ export default async function DashboardPage({
       </section>
 
       <section className="card mb-6">
-        <h2 className="heading-3 mb-4">Best practices (code audits)</h2>
+        <h2 className="heading-3 mb-1">Delivery quality score</h2>
+        <p className="body-small mb-4">
+          From the tickets scored in the weekly code audits in this period: understanding, build quality and scope
+          thinking, each scored 1 to 3, out of 9. An average below {TALK_BELOW} means a talk about what is getting in
+          the way, not a penalty.{" "}
+          <a href="/audits" style={{ textDecoration: "underline" }}>
+            Log or view audits
+          </a>
+          {lowScores > 0 ? ` · ${lowScores} ticket${lowScores === 1 ? "" : "s"} scored below ${TALK_BELOW}.` : ""}
+        </p>
+        <DeliveryQualityTable rows={qualityRows} />
+        <p className="body-small mt-3">
+          Major tasks reviewed: of the Major tasks (8+ points) delivered in this period, how many were looked at in a
+          code audit. Reviews should focus on larger tasks.
+        </p>
+        {scoredEver.length > 0 && (
+          <p className="body-small mt-2">
+            <strong style={{ fontWeight: "var(--weight-medium)", color: "var(--sand-70)" }}>Score against bugs:</strong>{" "}
+            {withBugs.reviewed} of {scoredEver.length} scored {scoredEver.length === 1 ? "ticket has" : "tickets have"} a
+            bug traced back to {withBugs.reviewed === 1 ? "it" : "them"} through &ldquo;Caused by&rdquo;.
+            {withBugs.reviewed > 0 && withoutBugs.reviewed > 0
+              ? ` Average score ${formatRate(withBugs.total)} / 9 (scope thinking ${formatRate(withBugs.scopeThinking)}) for those, against ${formatRate(withoutBugs.total)} / 9 (scope thinking ${formatRate(withoutBugs.scopeThinking)}) for tickets without bugs. If the gap is small, the scorecard isn't predicting bugs yet.`
+              : " Once some scored tickets have bugs linked and some don't, this compares their scores."}
+          </p>
+        )}
+      </section>
+
+      <section className="card mb-6">
+        <h2 className="heading-3 mb-1">Best practices (code audits)</h2>
+        <p className="body-small mb-4">
+          Major and Minor bad practices per audit. Click a bar to see the tickets reviewed.
+        </p>
         {auditsData.length > 0 ? (
-          <AuditsChart data={auditsData} links={auditTaskLinks} taskOptions={causeOptions} />
+          <AuditsChart data={auditsData} />
         ) : (
           <div className="empty-state">
             <svg className="empty-icon" viewBox="0 0 48 48" fill="none">

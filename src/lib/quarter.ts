@@ -103,3 +103,8 @@ export function weeksInRange(start: Date, end: Date) {
   }
   return weeks;
 }
+
+// The date n days before today, as YYYY-MM-DD.
+export function daysAgo(n: number) {
+  return toDateStr(new Date(Date.now() - n * 86_400_000));
+}

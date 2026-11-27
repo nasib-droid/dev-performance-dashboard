@@ -3,9 +3,11 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
-import { codeAudits, deliveredTasks, auditTasks, quarterTargets, bugRateTargets } from "@/db/schema";
+import { codeAudits, auditTasks, deliveredTasks, quarterTargets, bugRateTargets, daysOff } from "@/db/schema";
+import { EVERYONE } from "@/lib/daysoff";
+import { KNOWN_ASSIGNEES } from "@/lib/targets";
 import { COOKIE_NAME, createSessionCookieValue, isValidSession } from "@/lib/session";
 import { revalidatePath } from "next/cache";
 
@@ -76,22 +78,6 @@ export async function markNotABug(taskId: number) {
   revalidatePath("/");
 }
 
-export async function linkAuditTask(auditId: number, taskId: number) {
-  await requireSession();
-  assert(isId(auditId) && isId(taskId), "Invalid link");
-  await db.insert(auditTasks).values({ auditId, taskId });
-  revalidatePath("/");
-  revalidatePath("/audits");
-}
-
-export async function unlinkAuditTask(linkId: number) {
-  await requireSession();
-  assert(isId(linkId), "Invalid link");
-  await db.delete(auditTasks).where(eq(auditTasks.id, linkId));
-  revalidatePath("/");
-  revalidatePath("/audits");
-}
-
 export async function setAssigneeTarget(assignee: string, quarter: string, target: number) {
   await requireSession();
   assert(
@@ -123,15 +109,96 @@ export async function setBugRateTarget(assignee: string, quarter: string, maxRat
   revalidatePath("/");
 }
 
-export async function createAudit(formData: FormData) {
-  await requireSession();
-  const auditDate = String(formData.get("auditDate"));
-  const majorCount = Number(formData.get("majorCount"));
-  const minorCount = Number(formData.get("minorCount"));
-  const notes = String(formData.get("notes") ?? "").trim() || null;
-  assert(isDate(auditDate) && isCount(majorCount) && isCount(minorCount), "Invalid audit");
+const MAX_TEXT = 2000;
+const isScore = (v: number) => v === 1 || v === 2 || v === 3;
+const optionalText = (v: FormDataEntryValue | null) => String(v ?? "").trim().slice(0, MAX_TEXT) || null;
+const optionalScore = (v: FormDataEntryValue | null) => (v ? Number(v) : null);
 
-  await db.insert(codeAudits).values({ auditDate, majorCount, minorCount, notes });
-  revalidatePath("/audits");
+export type AuditFormState = { error: string | null };
+
+// Creates an audit, or updates one when the form carries its id. Each picked ticket can carry a
+// Delivery Quality scorecard; a ticket is either fully scored (all three checks) or not scored.
+export async function saveAudit(formData: FormData): Promise<AuditFormState> {
+  await requireSession();
+  const id = formData.get("id") ? Number(formData.get("id")) : null;
+  const audit = {
+    auditDate: String(formData.get("auditDate")),
+    reviewer: String(formData.get("reviewer") ?? "").trim().slice(0, 60) || null,
+    majorCount: Number(formData.get("majorCount")),
+    minorCount: Number(formData.get("minorCount")),
+    notes: optionalText(formData.get("notes")),
+  };
+  if ((id !== null && !isId(id)) || !isDate(audit.auditDate) || !isCount(audit.majorCount) || !isCount(audit.minorCount)) {
+    return { error: "Check the date and the Major and Minor counts." };
+  }
+
+  const taskIds = [...new Set(formData.getAll("taskId").map(Number))];
+  if (!taskIds.every(isId)) return { error: "One of the tickets isn't valid." };
+  const tickets = taskIds.map((taskId) => ({
+    taskId,
+    reason: optionalText(formData.get(`reason-${taskId}`)),
+    understanding: optionalScore(formData.get(`understanding-${taskId}`)),
+    buildQuality: optionalScore(formData.get(`buildQuality-${taskId}`)),
+    scopeThinking: optionalScore(formData.get(`scopeThinking-${taskId}`)),
+    doneWell: optionalText(formData.get(`doneWell-${taskId}`)),
+    toWorkOn: optionalText(formData.get(`toWorkOn-${taskId}`)),
+  }));
+  for (const t of tickets) {
+    const scores = [t.understanding, t.buildQuality, t.scopeThinking];
+    const set = scores.filter((v) => v !== null);
+    if (set.length !== 0 && (set.length !== 3 || !set.every(isScore))) {
+      return { error: "A scored ticket needs all three checks picked. Leave all three empty to skip scoring it." };
+    }
+  }
+  if (taskIds.length) {
+    const found = await db.select({ id: deliveredTasks.id }).from(deliveredTasks).where(inArray(deliveredTasks.id, taskIds));
+    if (found.length !== taskIds.length) return { error: "One of the tickets no longer exists." };
+  }
+
+  if (id) {
+    await db.batch([
+      db.update(codeAudits).set(audit).where(eq(codeAudits.id, id)),
+      db.delete(auditTasks).where(eq(auditTasks.auditId, id)),
+      ...(tickets.length ? [db.insert(auditTasks).values(tickets.map((t) => ({ ...t, auditId: id })))] : []),
+    ]);
+  } else {
+    const [created] = await db.insert(codeAudits).values(audit).returning({ id: codeAudits.id });
+    if (tickets.length) await db.insert(auditTasks).values(tickets.map((t) => ({ ...t, auditId: created.id })));
+  }
   revalidatePath("/");
+  // Editing lives at /audits?edit=ID, so leave it; a new audit stays on the page and the form clears itself.
+  if (id) redirect("/audits");
+  revalidatePath("/audits");
+  return { error: null };
+}
+
+export async function deleteAudit(id: number) {
+  await requireSession();
+  assert(isId(id), "Invalid audit");
+  await db.batch([db.delete(auditTasks).where(eq(auditTasks.auditId, id)), db.delete(codeAudits).where(eq(codeAudits.id, id))]);
+  revalidatePath("/");
+  revalidatePath("/audits");
+}
+
+export async function addDaysOff(formData: FormData) {
+  await requireSession();
+  const assignee = String(formData.get("assignee") ?? "");
+  const startDate = String(formData.get("startDate"));
+  const endDate = String(formData.get("endDate") || startDate);
+  const note = optionalText(formData.get("note"))?.slice(0, 200) ?? null;
+  assert(
+    (assignee === EVERYONE || KNOWN_ASSIGNEES.includes(assignee)) && isDate(startDate) && isDate(endDate) && endDate >= startDate,
+    "Invalid days off"
+  );
+  await db.insert(daysOff).values({ assignee, startDate, endDate, note });
+  revalidatePath("/");
+  revalidatePath("/days-off");
+}
+
+export async function deleteDaysOff(id: number) {
+  await requireSession();
+  assert(isId(id), "Invalid entry");
+  await db.delete(daysOff).where(eq(daysOff.id, id));
+  revalidatePath("/");
+  revalidatePath("/days-off");
 }

@@ -1,14 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useTransition } from "react";
 import { setCausedBy } from "@/lib/actions";
+import { Combobox } from "@/components/Combobox";
+import { Spinner } from "@/components/Spinner";
 
 type Option = { id: number; name: string; assignee: string; deliveredAt: string };
-
-// Date included so two tasks with the same title (real cases exist on this board) don't collide.
-function labelFor(o: Option) {
-  return `${o.assignee}: ${o.name} · ${o.deliveredAt}`;
-}
 
 export function CausedByPicker({
   taskId,
@@ -19,37 +16,28 @@ export function CausedByPicker({
   causedByTaskId: number | null;
   options: Option[];
 }) {
-  const choices = options.filter((o) => o.id !== taskId);
-  const byLabel = new Map(choices.map((o) => [labelFor(o), o.id]));
-  const current = choices.find((o) => o.id === causedByTaskId);
-  const [value, setValue] = useState(current ? labelFor(current) : "");
-  const listId = `cause-options-${taskId}`;
+  const [value, setValue] = useState(causedByTaskId ? String(causedByTaskId) : "");
+  const [pending, startTransition] = useTransition();
 
   return (
-    <>
-      <input
-        type="text"
-        list={listId}
-        className="input input-search"
-        placeholder="Search tasks…"
+    <div className="flex items-center gap-2" style={{ width: 260 }}>
+      <Combobox
+        small
+        minWidth={460}
+        placeholder="Pick the task…"
+        searchPlaceholder="Search by task name, developer or date…"
+        clearLabel="No cause (clear)"
         value={value}
-        onChange={(e) => {
-          const v = e.target.value;
+        options={options
+          .filter((o) => o.id !== taskId)
+          .toSorted((a, b) => a.assignee.localeCompare(b.assignee)) // group by developer, newest first within
+          .map((o) => ({ value: String(o.id), label: o.name, group: o.assignee, hint: o.deliveredAt }))}
+        onSelect={(v) => {
           setValue(v);
-          if (v === "") {
-            setCausedBy(taskId, null);
-          } else {
-            const id = byLabel.get(v);
-            if (id) setCausedBy(taskId, id);
-          }
+          startTransition(() => setCausedBy(taskId, v ? Number(v) : null));
         }}
-        style={{ height: "var(--input-height-sm)", fontSize: "var(--font-size-xs)", width: 240 }}
       />
-      <datalist id={listId}>
-        {choices.map((o) => (
-          <option key={o.id} value={labelFor(o)} />
-        ))}
-      </datalist>
-    </>
+      {pending && <Spinner />}
+    </div>
   );
 }

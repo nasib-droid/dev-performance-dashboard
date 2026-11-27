@@ -1,7 +1,7 @@
-import { max, sql } from "drizzle-orm";
+import { inArray, max, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { cardMoves, deliveredTasks } from "@/db/schema";
-import { QA_LIST } from "@/lib/cycle";
+import { QA_LIST, cardCreatedAt } from "@/lib/cycle";
 import { KNOWN_ASSIGNEES } from "@/lib/targets";
 
 type TrelloCard = { id: string; name: string };
@@ -47,6 +47,34 @@ async function qaListId() {
 export async function fetchQaCards() {
   const listId = await qaListId();
   return (await trelloGet<QaCard[]>(`lists/${listId}/cards?fields=name,shortUrl,badges`)) ?? [];
+}
+
+// When each card last arrived in QA, from the newest 1000 list moves (one live request) plus the
+// stored history. A card with no moves at all was created in QA. null when it can't be told.
+export async function qaArrivals(cardIds: string[]) {
+  if (cardIds.length === 0) return new Map<string, Date | null>();
+  const [live, stored] = await Promise.all([
+    trelloGet<TrelloAction[]>(`boards/${process.env.TRELLO_BOARD_ID}/actions?filter=updateCard:idList&limit=1000&fields=date,data`),
+    db
+      .select({ cardId: cardMoves.trelloCardId, toList: cardMoves.toList, movedAt: cardMoves.movedAt })
+      .from(cardMoves)
+      .where(inArray(cardMoves.trelloCardId, cardIds)),
+  ]);
+  const latest = new Map<string, { toList: string; at: Date }>();
+  const consider = (cardId: string, toList: string, at: Date) => {
+    const prev = latest.get(cardId);
+    if (!prev || at > prev.at) latest.set(cardId, { toList, at });
+  };
+  for (const a of live ?? []) {
+    if (a.data.listAfter && cardIds.includes(a.data.card.id)) consider(a.data.card.id, a.data.listAfter.name, new Date(a.date));
+  }
+  for (const m of stored) consider(m.cardId, m.toList, m.movedAt);
+  return new Map(
+    cardIds.map((id) => {
+      const last = latest.get(id);
+      return [id, !last ? cardCreatedAt(id) : last.toList === QA_LIST ? last.at : null];
+    })
+  );
 }
 
 // The card while it isn't archived, whatever list it's in, so links keep working after QA.

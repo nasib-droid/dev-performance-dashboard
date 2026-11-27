@@ -1,4 +1,17 @@
-import { pgTable, serial, text, integer, doublePrecision, boolean, date, timestamp, primaryKey } from "drizzle-orm/pg-core";
+import {
+  pgTable,
+  serial,
+  text,
+  integer,
+  doublePrecision,
+  boolean,
+  date,
+  timestamp,
+  primaryKey,
+  uniqueIndex,
+  check,
+} from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 
 export const deliveredTasks = pgTable("delivered_tasks", {
   id: serial("id").primaryKey(),
@@ -19,20 +32,39 @@ export const deliveredTasks = pgTable("delivered_tasks", {
 export const codeAudits = pgTable("code_audits", {
   id: serial("id").primaryKey(),
   auditDate: date("audit_date").notNull(),
+  reviewer: text("reviewer"),
   majorCount: integer("major_count").notNull(),
   minorCount: integer("minor_count").notNull(),
   notes: text("notes"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 
-// Which delivered tasks a code audit's bad-practice findings trace back to.
-// Many-to-many (an audit can span several tasks). No FK constraints — matches
-// the rest of this schema's convention of soft references, rows are never deleted.
-export const auditTasks = pgTable("audit_tasks", {
-  id: serial("id").primaryKey(),
-  auditId: integer("audit_id").notNull(),
-  taskId: integer("task_id").notNull(),
-});
+// Tickets reviewed in a code audit, each optionally scored for the Delivery Quality Score
+// (three checks, 1 to 3, all set or all empty). No FK constraints, matching the rest of this schema.
+export const auditTasks = pgTable(
+  "audit_tasks",
+  {
+    id: serial("id").primaryKey(),
+    auditId: integer("audit_id").notNull(),
+    taskId: integer("task_id").notNull(),
+    reason: text("reason"),
+    understanding: integer("understanding"),
+    buildQuality: integer("build_quality"),
+    scopeThinking: integer("scope_thinking"),
+    doneWell: text("done_well"),
+    toWorkOn: text("to_work_on"),
+  },
+  (t) => [
+    uniqueIndex("audit_tasks_audit_task_unique").on(t.auditId, t.taskId),
+    check("audit_tasks_understanding_check", sql`${t.understanding} between 1 and 3`),
+    check("audit_tasks_build_quality_check", sql`${t.buildQuality} between 1 and 3`),
+    check("audit_tasks_scope_thinking_check", sql`${t.scopeThinking} between 1 and 3`),
+    check(
+      "audit_tasks_scored_together_check",
+      sql`(${t.understanding} is null) = (${t.buildQuality} is null) and (${t.understanding} is null) = (${t.scopeThinking} is null)`
+    ),
+  ]
+);
 
 // ponytail: legacy single-target table, still read by the build deployed before
 // quarter_targets existed. Unused by this code; drop it once this version is live.
@@ -60,7 +92,7 @@ export const quarterTargets = pgTable(
     quarter: text("quarter").notNull(),
     target: integer("target").notNull(),
   },
-  (t) => [primaryKey({ columns: [t.assignee, t.quarter] })]
+  (t) => [primaryKey({ columns: [t.assignee, t.quarter] })],
 );
 
 // Per-developer bug-rate ceiling for one quarter: most bugs per 100 points delivered.
@@ -71,5 +103,15 @@ export const bugRateTargets = pgTable(
     quarter: text("quarter").notNull(),
     maxRate: doublePrecision("max_rate").notNull(),
   },
-  (t) => [primaryKey({ columns: [t.assignee, t.quarter] })]
+  (t) => [primaryKey({ columns: [t.assignee, t.quarter] })],
 );
+
+// Leave and public holidays, so points per working day and pace don't count days nobody could work.
+// assignee is a developer, or "Everyone" for a public holiday. Dates are inclusive.
+export const daysOff = pgTable("days_off", {
+  id: serial("id").primaryKey(),
+  assignee: text("assignee").notNull(),
+  startDate: date("start_date").notNull(),
+  endDate: date("end_date").notNull(),
+  note: text("note"),
+});

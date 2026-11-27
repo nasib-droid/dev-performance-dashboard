@@ -54,6 +54,11 @@ export function cycleTime(moves: Move[], deliveredList: string, createdAt?: Date
   return { building, qa };
 }
 
+// Working days (weekends excluded, team time zone) from `since` until now.
+export function workingDaysSince(since: Date) {
+  return workingDays(since, new Date());
+}
+
 export function median(values: number[]) {
   if (values.length === 0) return null;
   const s = [...values].sort((a, b) => a - b);

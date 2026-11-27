@@ -1,14 +1,16 @@
 import { formatRate, type Summary } from "@/lib/stats";
 
-type Line = { name: string; current: Summary; previous: Summary; target: number | null; previousTarget: number | null };
+type Stats = Summary & { quality: number | null };
+type Line = { name: string; current: Stats; previous: Stats; target: number | null; previousTarget: number | null };
 
-const METRICS: { key: keyof Summary; label: string; higherIsBetter: boolean; format?: (n: number | null) => string }[] = [
+const METRICS: { key: keyof Stats; label: string; higherIsBetter: boolean; format?: (n: number | null) => string }[] = [
   { key: "points", label: "Points", higherIsBetter: true },
   { key: "pointsPerDay", label: "Pts per working day", higherIsBetter: true, format: formatRate },
   { key: "tasks", label: "Tasks", higherIsBetter: true },
   { key: "major", label: "Major tasks", higherIsBetter: true },
   { key: "bugs", label: "Bugs", higherIsBetter: false },
   { key: "bugRate", label: "Bugs per 100 pts", higherIsBetter: false, format: formatRate },
+  { key: "quality", label: "Quality score / 9", higherIsBetter: true, format: formatRate },
 ];
 
 function Change({ current, previous, higherIsBetter, format }: {
@@ -98,7 +100,8 @@ export function QuarterComparison({
         style={{ padding: "0 1rem .5rem", color: "var(--sand-40)", fontSize: "var(--font-size-xxs)" }}
       >
         Points per working day uses {currentDays} working days for {currentLabel} and {previousDays} for {previousLabel},
-        counting Monday to Friday. Leave and public holidays are not excluded.
+        counting Monday to Friday minus public holidays; each developer&rsquo;s figure also leaves out their own leave. Quality score is the average Delivery
+        Quality Score of the tickets scored in each quarter&rsquo;s code audits.
       </p>
     </div>
   );

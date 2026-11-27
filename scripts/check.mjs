@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { workingDays, cycleTime, median, cardCreatedAt } from "../src/lib/cycle.ts";
 import { weekdaysBetween, adjacentQuarters } from "../src/lib/quarter.ts";
 import { feedbackAlertText, notifyGoogleChat } from "../src/lib/chat.ts";
+import { availableDays, projectPace, EVERYONE } from "../src/lib/daysoff.ts";
 import { createServer } from "node:http";
 // Times are IST (+05:30). 2026-09-25 is a Friday.
 const ist = (s) => new Date(`${s}+05:30`);
@@ -104,5 +105,25 @@ assert.equal(await notifyGoogleChat("hello", `${base}/fail`), false);
 assert.equal(await notifyGoogleChat("hello", ""), false); // not configured: silently skipped
 server.close();
 assert.equal(await notifyGoogleChat("hello", "http://127.0.0.1:1/unreachable"), false);
+
+// Days off: Mon 2026-11-02 to Fri 2026-11-13 is 10 weekdays.
+{
+  const d = (s) => new Date(`${s}T00:00:00Z`);
+  const offs = [
+    { assignee: "Himal", startDate: "2026-11-05", endDate: "2026-11-09" }, // Thu, Fri, (weekend), Mon: 3 weekdays
+    { assignee: EVERYONE, startDate: "2026-11-09", endDate: "2026-11-09" }, // overlaps Himal's Monday
+    { assignee: "Nasib", startDate: "2026-10-01", endDate: "2026-11-02" }, // only Mon 2 Nov falls in range
+  ];
+  assert.equal(availableDays([], d("2026-11-02"), d("2026-11-13")), 10);
+  assert.equal(availableDays(offs, d("2026-11-02"), d("2026-11-13"), "Himal"), 7); // overlap counted once
+  assert.equal(availableDays(offs, d("2026-11-02"), d("2026-11-13"), "Nasib"), 8); // own Monday + holiday
+  assert.equal(availableDays(offs, d("2026-11-02"), d("2026-11-13")), 9); // team: holiday only
+  // 20 pts in 10 working days, 10 working days left: on pace for 40.
+  assert.equal(projectPace(20, [], d("2026-11-02"), d("2026-11-27"), d("2026-11-13")), 40);
+  // Same, but a week of leave next week: 20 + 2 * 5 = 30.
+  const leave = [{ assignee: "Himal", startDate: "2026-11-16", endDate: "2026-11-20" }];
+  assert.equal(projectPace(20, leave, d("2026-11-02"), d("2026-11-27"), d("2026-11-13"), "Himal"), 30);
+  assert.equal(projectPace(5, [], d("2026-11-07"), d("2026-11-27"), d("2026-11-08")), null); // weekend only so far
+}
 
 console.log("all checks passed");

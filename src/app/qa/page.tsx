@@ -1,8 +1,11 @@
-import { fetchQaCards } from "@/lib/trello";
+import { fetchQaCards, qaArrivals } from "@/lib/trello";
+import { median, workingDaysSince } from "@/lib/cycle";
 import { signFeedbackLink } from "@/lib/session";
 import { CopyLinkButton } from "@/components/CopyLinkButton";
 
 export const dynamic = "force-dynamic";
+
+const LONG_WAIT = 5; // working days in QA before a card is highlighted
 
 export default async function QaPage() {
   let error: string | null = null;
@@ -12,7 +15,16 @@ export default async function QaPage() {
   } catch (e) {
     error = e instanceof Error ? e.message : "Couldn't load cards from Trello.";
   }
-  const links = await Promise.all(cards.map(async (c) => `/feedback/${c.id}/${await signFeedbackLink(c.id)}`));
+  const arrivals = await qaArrivals(cards.map((c) => c.id)).catch(() => new Map<string, Date | null>());
+  // Longest wait first; cards whose arrival can't be told go last.
+  const rows = cards
+    .map((c) => {
+      const since = arrivals.get(c.id);
+      return { ...c, waiting: since ? workingDaysSince(since) : null };
+    })
+    .sort((a, b) => (b.waiting ?? -1) - (a.waiting ?? -1));
+  const links = await Promise.all(rows.map(async (c) => `/feedback/${c.id}/${await signFeedbackLink(c.id)}`));
+  const typical = median(rows.flatMap((r) => (r.waiting == null ? [] : [r.waiting])));
 
   return (
     <main className="mx-auto max-w-5xl px-6 py-10">
@@ -22,6 +34,13 @@ export default async function QaPage() {
         it. Each submission is added to the card as a comment with the person&rsquo;s name. Links keep working after
         the card leaves QA, until it&rsquo;s archived.
       </p>
+      {typical != null && (
+        <p className="body-small mb-4">
+          Waiting is working days (weekends excluded) since the card last moved into QA, longest first. Typical wait right
+          now: <strong style={{ fontWeight: "var(--weight-medium)", color: "var(--sand-70)" }}>{typical.toFixed(1)} working days</strong>.
+          Orange is {LONG_WAIT}+ days.
+        </p>
+      )}
 
       {error ? (
         <div className="card empty-state">
@@ -39,14 +58,24 @@ export default async function QaPage() {
             <thead>
               <tr>
                 <th>Card</th>
+                <th>Waiting</th>
                 <th>Comments</th>
                 <th></th>
               </tr>
             </thead>
             <tbody>
-              {cards.map((c, i) => (
+              {rows.map((c, i) => (
                 <tr key={c.id}>
                   <td style={{ color: "var(--sand-80)", fontWeight: "var(--weight-medium)" }}>{c.name}</td>
+                  <td style={{ whiteSpace: "nowrap" }}>
+                    {c.waiting == null ? (
+                      <span className="body-small">Unknown</span>
+                    ) : (
+                      <span className={`pill pill-sm ${c.waiting >= LONG_WAIT ? "pill-orange" : "pill-default"}`}>
+                        {c.waiting.toFixed(1)} d
+                      </span>
+                    )}
+                  </td>
                   <td>
                     <span className={`pill pill-sm ${c.badges.comments > 0 ? "pill-blue" : "pill-default"}`}>
                       {c.badges.comments}
