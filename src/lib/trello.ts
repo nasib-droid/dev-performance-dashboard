@@ -77,6 +77,17 @@ export async function qaArrivals(cardIds: string[]) {
   );
 }
 
+// Card names straight from Trello (archived cards included) for cards not in delivered_tasks yet.
+// Only cards on this board count, so a form can't pull in a card from elsewhere.
+export async function fetchCardNames(cardIds: string[]) {
+  const cards = await Promise.all(
+    cardIds.map((id) => trelloGet<{ id: string; name: string; idBoard: string }>(`cards/${id}?fields=name,idBoard`))
+  );
+  return new Map(
+    cards.flatMap((c) => (c && c.idBoard === process.env.TRELLO_BOARD_ID ? [[c.id, c.name] as const] : []))
+  );
+}
+
 // The card while it isn't archived, whatever list it's in, so links keep working after QA.
 export async function fetchFeedbackCard(cardId: string) {
   const card = await trelloGet<{ id: string; name: string; closed: boolean; shortUrl: string }>(
@@ -150,7 +161,7 @@ function findDeliveredDate(cardId: string, actions: TrelloAction[], deliveredLis
 // contain stray " - " punctuation, so a bare split-on-first-delimiter misreads those
 // titles as the assignee. Only accept the prefix if it's actually one of the team.
 
-function parseAssignee(title: string) {
+export function parseAssignee(title: string) {
   const idx = title.indexOf(" - ");
   const prefix = idx === -1 ? title : title.slice(0, idx);
   const match = KNOWN_ASSIGNEES.find((name) => name.toLowerCase() === prefix.trim().toLowerCase());

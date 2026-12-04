@@ -7,7 +7,9 @@ import { LEVEL_NAMES, QUALITY_CHECKS } from "@/lib/quality";
 import { Spinner } from "@/components/Spinner";
 import { Combobox } from "@/components/Combobox";
 
-type Ticket = { id: number; name: string; assignee: string; deliveredAt: string };
+// A Trello card that can be reviewed: in QA right now (live from Trello), recently delivered, or one
+// this audit already holds. `status` is shown next to it, e.g. "in QA" or "delivered 2026-11-20".
+export type Ticket = { id: string; name: string; assignee: string; status: string; inQa: boolean };
 type Scorecard = {
   reason: string | null;
   understanding: number | null;
@@ -23,19 +25,19 @@ export type AuditDraft = {
   majorCount: number;
   minorCount: number;
   notes: string | null;
-  tickets: (Scorecard & { taskId: number })[];
+  tickets: (Scorecard & { trelloCardId: string })[];
 };
 
 function TicketCard({ ticket, card, onRemove }: { ticket: Ticket; card?: Scorecard; onRemove: () => void }) {
   const id = ticket.id;
   return (
     <div style={{ border: "1px solid var(--sand-20)", borderRadius: "var(--radius-md)", padding: ".75rem 1rem" }}>
-      <input type="hidden" name="taskId" value={id} />
+      <input type="hidden" name="cardId" value={id} />
       <div className="flex items-start justify-between gap-3">
         <div>
           <div style={{ color: "var(--sand-80)", fontWeight: "var(--weight-medium)" }}>{ticket.name}</div>
           <div className="body-small">
-            {ticket.assignee} · delivered {ticket.deliveredAt}
+            {ticket.assignee} · {ticket.status}
           </div>
         </div>
         <button type="button" className="btn btn-ghost btn-sm" onClick={onRemove}>
@@ -105,7 +107,7 @@ export function AuditForm({ tickets, editing, today }: { tickets: Ticket[]; edit
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [formKey, setFormKey] = useState(0);
-  const [picked, setPicked] = useState<number[]>(editing?.tickets.map((t) => t.taskId) ?? []);
+  const [picked, setPicked] = useState<string[]>(editing?.tickets.map((t) => t.trelloCardId) ?? []);
   const byId = new Map(tickets.map((t) => [t.id, t]));
 
   return (
@@ -165,15 +167,15 @@ export function AuditForm({ tickets, editing, today }: { tickets: Ticket[]; edit
       <div className="input-label mb-1">Tickets reviewed</div>
       <p className="body-small mb-3">Optional. Add every ticket looked at in this audit, and score the ones you walked through.</p>
       <div className="mb-3" style={{ display: "grid", gap: ".75rem" }}>
-        {picked.map((taskId) => {
-          const ticket = byId.get(taskId);
+        {picked.map((cardId) => {
+          const ticket = byId.get(cardId);
           if (!ticket) return null;
           return (
             <TicketCard
-              key={taskId}
+              key={cardId}
               ticket={ticket}
-              card={editing?.tickets.find((t) => t.taskId === taskId)}
-              onRemove={() => setPicked((p) => p.filter((x) => x !== taskId))}
+              card={editing?.tickets.find((t) => t.trelloCardId === cardId)}
+              onRemove={() => setPicked((p) => p.filter((x) => x !== cardId))}
             />
           );
         })}
@@ -181,12 +183,12 @@ export function AuditForm({ tickets, editing, today }: { tickets: Ticket[]; edit
       <div className="mb-6">
         <Combobox
           placeholder="+ Add a ticket"
-          searchPlaceholder="Search by ticket name, developer or date…"
-          emptyText="No delivered ticket in the last 120 days matches."
+          searchPlaceholder="Search by ticket name, developer, date or “in QA”…"
+          emptyText="No card in QA or delivered in the last 120 days matches."
           options={tickets
             .filter((t) => !picked.includes(t.id))
-            .map((t) => ({ value: String(t.id), label: t.name, group: t.assignee, hint: t.deliveredAt }))}
-          onSelect={(value) => setPicked((p) => [...p, Number(value)])}
+            .map((t) => ({ value: t.id, label: t.name, group: t.inQa ? "In QA now" : `Delivered: ${t.assignee}`, hint: t.status }))}
+          onSelect={(value) => setPicked((p) => [...p, value])}
         />
       </div>
 

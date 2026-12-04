@@ -105,17 +105,19 @@ export default async function DashboardPage({
         .from(cardMoves)
         .innerJoin(deliveredTasks, eq(cardMoves.trelloCardId, deliveredTasks.trelloCardId))
         .where(inRange(deliveredTasks.deliveredAt)),
-      // Every ticket ever reviewed in a code audit (a few per week, so small).
+      // Every ticket ever reviewed in a code audit (a few per week, so small). Name and developer as at
+      // the audit; deliveredId once the card has been delivered and synced (often reviewed while in QA).
       db
         .select({
           card: auditTasks,
           auditDate: codeAudits.auditDate,
-          name: deliveredTasks.name,
-          developer: deliveredTasks.assignee,
+          name: auditTasks.cardName,
+          developer: auditTasks.developer,
+          deliveredId: deliveredTasks.id,
         })
         .from(auditTasks)
         .innerJoin(codeAudits, eq(auditTasks.auditId, codeAudits.id))
-        .innerJoin(deliveredTasks, eq(auditTasks.taskId, deliveredTasks.id)),
+        .leftJoin(deliveredTasks, eq(auditTasks.trelloCardId, deliveredTasks.trelloCardId)),
       // How many bugs each task caused, from the "Caused by" links.
       db
         .select({ taskId: deliveredTasks.causedByTaskId, bugs: count() })
@@ -329,7 +331,7 @@ export default async function DashboardPage({
     ...new Set(scored.map((s) => s.developer).filter((d) => !knownAssignees.includes(d))),
   ];
   // Review coverage: of the Major tasks delivered in this period, how many were looked at in any audit.
-  const reviewedTaskIds = new Set(auditTickets.map((r) => r.card.taskId));
+  const reviewedCardIds = new Set(auditTickets.map((r) => r.card.trelloCardId));
   const majorTasks = tasksInRange.filter((t) => taskSize(t.points) === "Major");
   const qualityRows = qualityDevelopers.map((name) => {
     const major = majorTasks.filter((t) => t.assignee === name);
@@ -338,7 +340,7 @@ export default async function DashboardPage({
       cards: scored.filter((s) => s.developer === name).map((s) => s.card),
       lastReviewed: lastReviewed.get(name) ?? null,
       majorDelivered: major.length,
-      majorReviewed: major.filter((t) => reviewedTaskIds.has(t.id)).length,
+      majorReviewed: major.filter((t) => reviewedCardIds.has(t.trelloCardId)).length,
     };
   });
 
@@ -346,7 +348,7 @@ export default async function DashboardPage({
   const bugsByTask = new Map(bugsCausedBy.map((b) => [b.taskId, b.bugs]));
   const scoredEver = auditTickets.flatMap((r) => {
     const score = scoreOf(r.card);
-    return score ? [{ ...score, causedBugs: (bugsByTask.get(r.card.taskId) ?? 0) > 0 }] : [];
+    return score ? [{ ...score, causedBugs: r.deliveredId != null && (bugsByTask.get(r.deliveredId) ?? 0) > 0 }] : [];
   });
   const withBugs = summarizeScores(scoredEver.filter((t) => t.causedBugs));
   const withoutBugs = summarizeScores(scoredEver.filter((t) => !t.causedBugs));

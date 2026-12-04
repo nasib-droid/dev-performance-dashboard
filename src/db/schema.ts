@@ -40,13 +40,18 @@ export const codeAudits = pgTable("code_audits", {
 });
 
 // Tickets reviewed in a code audit, each optionally scored for the Delivery Quality Score
-// (three checks, 1 to 3, all set or all empty). No FK constraints, matching the rest of this schema.
+// (three checks, 1 to 3, all set or all empty). Keyed on the Trello card, not delivered_tasks, because
+// audits usually review cards still in QA; name and developer are kept as at the audit, and the card
+// links up with delivered_tasks by trello_card_id once it's delivered and synced.
+// ponytail: the old task_id column is still in the table (nullable, unused); drop it once this is deployed.
 export const auditTasks = pgTable(
   "audit_tasks",
   {
     id: serial("id").primaryKey(),
     auditId: integer("audit_id").notNull(),
-    taskId: integer("task_id").notNull(),
+    trelloCardId: text("trello_card_id").notNull(),
+    cardName: text("card_name").notNull(),
+    developer: text("developer").notNull(),
     reason: text("reason"),
     understanding: integer("understanding"),
     buildQuality: integer("build_quality"),
@@ -55,7 +60,7 @@ export const auditTasks = pgTable(
     toWorkOn: text("to_work_on"),
   },
   (t) => [
-    uniqueIndex("audit_tasks_audit_task_unique").on(t.auditId, t.taskId),
+    uniqueIndex("audit_tasks_audit_card_unique").on(t.auditId, t.trelloCardId),
     check("audit_tasks_understanding_check", sql`${t.understanding} between 1 and 3`),
     check("audit_tasks_build_quality_check", sql`${t.buildQuality} between 1 and 3`),
     check("audit_tasks_scope_thinking_check", sql`${t.scopeThinking} between 1 and 3`),

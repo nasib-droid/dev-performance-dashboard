@@ -7,6 +7,7 @@ import { eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
 import { codeAudits, auditTasks, deliveredTasks, quarterTargets, bugRateTargets, daysOff } from "@/db/schema";
 import { EVERYONE } from "@/lib/daysoff";
+import { fetchCardNames, parseAssignee } from "@/lib/trello";
 import { KNOWN_ASSIGNEES } from "@/lib/targets";
 import { COOKIE_NAME, createSessionCookieValue, isValidSession } from "@/lib/session";
 import { revalidatePath } from "next/cache";
@@ -15,6 +16,7 @@ const SEVERITIES = ["High", "Medium", "Low"];
 const isDate = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v));
 const isCount = (v: number) => Number.isInteger(v) && v >= 0;
 const isId = (v: number) => Number.isInteger(v) && v > 0;
+const TRELLO_ID = /^[0-9a-f]{24}$/;
 const sha256 = (s: string) => createHash("sha256").update(s).digest();
 
 function assert(ok: boolean, message: string): asserts ok {
@@ -132,16 +134,16 @@ export async function saveAudit(formData: FormData): Promise<AuditFormState> {
     return { error: "Check the date and the Major and Minor counts." };
   }
 
-  const taskIds = [...new Set(formData.getAll("taskId").map(Number))];
-  if (!taskIds.every(isId)) return { error: "One of the tickets isn't valid." };
-  const tickets = taskIds.map((taskId) => ({
-    taskId,
-    reason: optionalText(formData.get(`reason-${taskId}`)),
-    understanding: optionalScore(formData.get(`understanding-${taskId}`)),
-    buildQuality: optionalScore(formData.get(`buildQuality-${taskId}`)),
-    scopeThinking: optionalScore(formData.get(`scopeThinking-${taskId}`)),
-    doneWell: optionalText(formData.get(`doneWell-${taskId}`)),
-    toWorkOn: optionalText(formData.get(`toWorkOn-${taskId}`)),
+  const cardIds = [...new Set(formData.getAll("cardId").map(String))];
+  if (!cardIds.every((c) => TRELLO_ID.test(c))) return { error: "One of the tickets isn't valid." };
+  const tickets = cardIds.map((cardId) => ({
+    trelloCardId: cardId,
+    reason: optionalText(formData.get(`reason-${cardId}`)),
+    understanding: optionalScore(formData.get(`understanding-${cardId}`)),
+    buildQuality: optionalScore(formData.get(`buildQuality-${cardId}`)),
+    scopeThinking: optionalScore(formData.get(`scopeThinking-${cardId}`)),
+    doneWell: optionalText(formData.get(`doneWell-${cardId}`)),
+    toWorkOn: optionalText(formData.get(`toWorkOn-${cardId}`)),
   }));
   for (const t of tickets) {
     const scores = [t.understanding, t.buildQuality, t.scopeThinking];
@@ -150,20 +152,42 @@ export async function saveAudit(formData: FormData): Promise<AuditFormState> {
       return { error: "A scored ticket needs all three checks picked. Leave all three empty to skip scoring it." };
     }
   }
-  if (taskIds.length) {
-    const found = await db.select({ id: deliveredTasks.id }).from(deliveredTasks).where(inArray(deliveredTasks.id, taskIds));
-    if (found.length !== taskIds.length) return { error: "One of the tickets no longer exists." };
+
+  // Card names come from the server, never the form: delivered cards from the database, the rest
+  // (usually still in QA) live from Trello, and failing that the name this audit already stored.
+  const names = new Map<string, string>();
+  if (cardIds.length) {
+    const [delivered, stored] = await Promise.all([
+      db
+        .select({ id: deliveredTasks.trelloCardId, name: deliveredTasks.name })
+        .from(deliveredTasks)
+        .where(inArray(deliveredTasks.trelloCardId, cardIds)),
+      id
+        ? db.select({ id: auditTasks.trelloCardId, name: auditTasks.cardName }).from(auditTasks).where(eq(auditTasks.auditId, id))
+        : Promise.resolve([]),
+    ]);
+    for (const r of [...stored, ...delivered]) names.set(r.id, r.name);
+    const missing = cardIds.filter((c) => !names.has(c));
+    if (missing.length) {
+      const live = await fetchCardNames(missing).catch(() => new Map<string, string>());
+      for (const [c, n] of live) names.set(c, n);
+    }
+    if (cardIds.some((c) => !names.has(c))) return { error: "Couldn't find one of the tickets on Trello. Try again in a minute." };
   }
+  const rows = tickets.map((t) => {
+    const cardName = names.get(t.trelloCardId)!;
+    return { ...t, cardName, developer: parseAssignee(cardName) };
+  });
 
   if (id) {
     await db.batch([
       db.update(codeAudits).set(audit).where(eq(codeAudits.id, id)),
       db.delete(auditTasks).where(eq(auditTasks.auditId, id)),
-      ...(tickets.length ? [db.insert(auditTasks).values(tickets.map((t) => ({ ...t, auditId: id })))] : []),
+      ...(rows.length ? [db.insert(auditTasks).values(rows.map((t) => ({ ...t, auditId: id })))] : []),
     ]);
   } else {
     const [created] = await db.insert(codeAudits).values(audit).returning({ id: codeAudits.id });
-    if (tickets.length) await db.insert(auditTasks).values(tickets.map((t) => ({ ...t, auditId: created.id })));
+    if (rows.length) await db.insert(auditTasks).values(rows.map((t) => ({ ...t, auditId: created.id })));
   }
   revalidatePath("/");
   // Editing lives at /audits?edit=ID, so leave it; a new audit stays on the page and the form clears itself.

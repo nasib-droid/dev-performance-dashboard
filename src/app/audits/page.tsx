@@ -1,8 +1,9 @@
-import { desc, eq, gte, inArray, or } from "drizzle-orm";
+import { desc, gte } from "drizzle-orm";
 import { db } from "@/db";
 import { auditTasks, codeAudits, deliveredTasks } from "@/db/schema";
 import { TALK_BELOW, WALKTHROUGH_QUESTIONS, totalScore } from "@/lib/quality";
-import { AuditForm, type AuditDraft } from "@/components/AuditForm";
+import { AuditForm, type AuditDraft, type Ticket } from "@/components/AuditForm";
+import { fetchQaCards, parseAssignee } from "@/lib/trello";
 import { ConfirmButton } from "@/components/ConfirmButton";
 import { deleteAudit } from "@/lib/actions";
 import { PendingLink } from "@/components/Spinner";
@@ -17,23 +18,37 @@ export default async function AuditsPage({ searchParams }: { searchParams: Promi
   const today = new Date();
   const since = new Date(today.getTime() - TICKET_WINDOW_DAYS * 86_400_000).toISOString().slice(0, 10);
 
-  const [audits, reviewed] = await Promise.all([
+  const [audits, reviewed, delivered, qa] = await Promise.all([
     db.select().from(codeAudits).orderBy(desc(codeAudits.auditDate), desc(codeAudits.id)),
+    db.select().from(auditTasks),
     db
-      .select({ card: auditTasks, name: deliveredTasks.name, developer: deliveredTasks.assignee, trelloCardId: deliveredTasks.trelloCardId })
-      .from(auditTasks)
-      .innerJoin(deliveredTasks, eq(auditTasks.taskId, deliveredTasks.id)),
+      .select({ id: deliveredTasks.trelloCardId, name: deliveredTasks.name, assignee: deliveredTasks.assignee, deliveredAt: deliveredTasks.deliveredAt })
+      .from(deliveredTasks)
+      .where(gte(deliveredTasks.deliveredAt, since))
+      .orderBy(deliveredTasks.assignee, desc(deliveredTasks.deliveredAt)),
+    // Audits usually review cards still in QA, which only Trello knows about.
+    fetchQaCards().then(
+      (cards) => ({ cards, failed: false }),
+      () => ({ cards: [] as Awaited<ReturnType<typeof fetchQaCards>>, failed: true })
+    ),
   ]);
   const editingAudit = editId ? audits.find((a) => a.id === editId) : undefined;
-  const editingTickets = editingAudit ? reviewed.filter((r) => r.card.auditId === editingAudit.id).map((r) => r.card) : [];
+  const editingTickets = editingAudit ? reviewed.filter((r) => r.auditId === editingAudit.id) : [];
   const editing: AuditDraft | null = editingAudit ? { ...editingAudit, tickets: editingTickets } : null;
 
-  const keepIds = editingTickets.map((t) => t.taskId);
-  const tickets = await db
-    .select({ id: deliveredTasks.id, name: deliveredTasks.name, assignee: deliveredTasks.assignee, deliveredAt: deliveredTasks.deliveredAt })
-    .from(deliveredTasks)
-    .where(keepIds.length ? or(gte(deliveredTasks.deliveredAt, since), inArray(deliveredTasks.id, keepIds)) : gte(deliveredTasks.deliveredAt, since))
-    .orderBy(deliveredTasks.assignee, desc(deliveredTasks.deliveredAt));
+  // In QA first, then recently delivered, then anything the audit being edited already holds.
+  const tickets: Ticket[] = [];
+  const seen = new Set<string>();
+  const add = (t: Ticket) => {
+    if (seen.has(t.id)) return;
+    seen.add(t.id);
+    tickets.push(t);
+  };
+  for (const c of qa.cards) add({ id: c.id, name: c.name, assignee: parseAssignee(c.name), status: "in QA", inQa: true });
+  for (const d of delivered) add({ id: d.id, name: d.name, assignee: d.assignee, status: `delivered ${d.deliveredAt}`, inQa: false });
+  for (const t of editingTickets) {
+    add({ id: t.trelloCardId, name: t.cardName, assignee: t.developer, status: "already in this audit", inQa: false });
+  }
 
   return (
     <main className="mx-auto max-w-3xl px-6 py-10">
@@ -52,6 +67,9 @@ export default async function AuditsPage({ searchParams }: { searchParams: Promi
         </ol>
       </details>
 
+      {qa.failed && (
+        <p className="input-error-msg mb-3">Couldn&rsquo;t load the cards in QA from Trello, so only delivered tickets can be picked. Refresh to try again.</p>
+      )}
       <AuditForm
         key={editing?.id ?? "new"}
         tickets={tickets}
@@ -68,7 +86,7 @@ export default async function AuditsPage({ searchParams }: { searchParams: Promi
       ) : (
         <div style={{ display: "grid", gap: ".75rem" }}>
           {audits.map((a) => {
-            const items = reviewed.filter((r) => r.card.auditId === a.id);
+            const items = reviewed.filter((r) => r.auditId === a.id);
             return (
               <div key={a.id} className="card">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -88,7 +106,7 @@ export default async function AuditsPage({ searchParams }: { searchParams: Promi
                 )}
                 {items.length > 0 && (
                   <div className="mt-3" style={{ display: "grid", gap: ".5rem" }}>
-                    {items.map(({ card: c, name, developer, trelloCardId }) => {
+                    {items.map((c) => {
                       const scored = c.understanding != null && c.buildQuality != null && c.scopeThinking != null;
                       const total = scored ? totalScore({ understanding: c.understanding!, buildQuality: c.buildQuality!, scopeThinking: c.scopeThinking! }) : null;
                       return (
@@ -96,14 +114,14 @@ export default async function AuditsPage({ searchParams }: { searchParams: Promi
                           <div className="flex items-start justify-between gap-3">
                             <div>
                               <a
-                                href={`https://trello.com/c/${trelloCardId}`}
+                                href={`https://trello.com/c/${c.trelloCardId}`}
                                 target="_blank"
                                 rel="noreferrer"
                                 style={{ color: "var(--sand-80)", fontWeight: "var(--weight-medium)" }}
                               >
-                                {name}
+                                {c.cardName}
                               </a>
-                              <div className="body-small">{developer}</div>
+                              <div className="body-small">{c.developer}</div>
                             </div>
                             {total == null ? (
                               <span className="pill pill-sm pill-default">Not scored</span>

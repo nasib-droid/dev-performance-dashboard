@@ -27,7 +27,7 @@ Open [http://localhost:3000](http://localhost:3000) — you'll be redirected to 
 
 **QA feedback:** the QA feedback page (`/qa`) lists the cards in Trello's "In QA" list live. "Copy message + link" copies a team-chat message ending in a signed `/feedback/<card>/<signature>` link that anyone can open without logging in. Each submission is posted to that card as a comment headed with the reviewer's name. Links keep working after the card leaves QA (only archiving the card closes them), and changing `DASHBOARD_PASSWORD` invalidates every link.
 
-**Code audits and Delivery Quality Score:** the Audits page (`/audits`) logs each weekly audit (Major and Minor counts, notes) with any number of reviewed tickets, or none. Each ticket can be scored on understanding, build quality and scope thinking (1 to 3 each, out of 9); the dashboard averages the scores per developer.
+**Code audits and Delivery Quality Score:** the Audits page (`/audits`) logs each weekly audit (Major and Minor counts, notes) with any number of reviewed tickets, or none. Tickets are picked from the cards in QA (live from Trello) or delivered in the last 120 days, and are stored by Trello card, so a card reviewed in QA links up with its delivered task once synced. Each ticket can be scored on understanding, build quality and scope thinking (1 to 3 each, out of 9); the dashboard averages the scores per developer.
 
 **Days off:** the Days off page (`/days-off`) logs leave per developer and public holidays for everyone. They're taken out of points per working day and the pace projection. The QA feedback page also shows how many working days each card has been waiting in QA.
 

@@ -53,26 +53,29 @@ export function Combobox({
     const onDown = (e: MouseEvent) => {
       if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
     };
-    // A fixed popover would drift away from its button on scroll or resize, so close it instead.
-    const onMove = (e: Event) => {
-      if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
-    };
+    // The list is fixed to the viewport, so keep it under its button as the page scrolls or resizes.
+    const follow = () => setBox(placement());
     document.addEventListener("mousedown", onDown);
-    window.addEventListener("scroll", onMove, true);
-    window.addEventListener("resize", onMove);
+    window.addEventListener("scroll", follow, true);
+    window.addEventListener("resize", follow);
     return () => {
       document.removeEventListener("mousedown", onDown);
-      window.removeEventListener("scroll", onMove, true);
-      window.removeEventListener("resize", onMove);
+      window.removeEventListener("scroll", follow, true);
+      window.removeEventListener("resize", follow);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- placement only reads the DOM and the fixed minWidth prop
   }, [open]);
 
-  function openList() {
+  function placement(): React.CSSProperties {
     const r = rootRef.current!.getBoundingClientRect();
     const width = Math.min(Math.max(r.width, minWidth), window.innerWidth - 16);
     const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
     const above = r.bottom + POPOVER_HEIGHT > window.innerHeight && r.top > POPOVER_HEIGHT;
-    setBox(above ? { left, width, bottom: window.innerHeight - r.top + 4 } : { left, width, top: r.bottom + 4 });
+    return above ? { left, width, bottom: window.innerHeight - r.top + 4 } : { left, width, top: r.bottom + 4 };
+  }
+
+  function openList() {
+    setBox(placement());
     setOpen(true);
   }
 
