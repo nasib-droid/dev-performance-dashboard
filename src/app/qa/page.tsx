@@ -1,4 +1,4 @@
-import { fetchQaCards, qaArrivals } from "@/lib/trello";
+import { fetchQaCards, parseAssignee, qaArrivals } from "@/lib/trello";
 import { median, workingDaysSince } from "@/lib/cycle";
 import { signFeedbackLink } from "@/lib/session";
 import { CopyLinkButton } from "@/components/CopyLinkButton";
@@ -26,6 +26,14 @@ export default async function QaPage() {
   const links = await Promise.all(rows.map(async (c) => `/feedback/${c.id}/${await signFeedbackLink(c.id)}`));
   const typical = median(rows.flatMap((r) => (r.waiting == null ? [] : [r.waiting])));
 
+  // Most cards first; cards without a known developer name in the title count as Unassigned.
+  const countByDeveloper = new Map<string, number>();
+  for (const c of cards) {
+    const developer = parseAssignee(c.name);
+    countByDeveloper.set(developer, (countByDeveloper.get(developer) ?? 0) + 1);
+  }
+  const developerCounts = [...countByDeveloper].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+
   return (
     <main className="mx-auto max-w-5xl px-6 py-10">
       <h1 className="page-title-main mb-1">QA feedback</h1>
@@ -34,6 +42,16 @@ export default async function QaPage() {
         it. Each submission is added to the card as a comment with the person&rsquo;s name. Links keep working after
         the card leaves QA, until it&rsquo;s archived.
       </p>
+      {cards.length > 0 && (
+        <div className="card mb-6 flex flex-wrap items-center gap-x-8 gap-y-4">
+          {[["Total in QA", cards.length] as const, ...developerCounts].map(([label, count]) => (
+            <div key={label}>
+              <div className="body-small">{label}</div>
+              <div className="page-title-main">{count}</div>
+            </div>
+          ))}
+        </div>
+      )}
       {typical != null && (
         <p className="body-small mb-4">
           Waiting is working days (weekends excluded) since the card last moved into QA, longest first. Typical wait right
