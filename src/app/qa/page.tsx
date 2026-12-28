@@ -1,4 +1,4 @@
-import { fetchQaCards, parseAssignee, qaArrivals } from "@/lib/trello";
+import { fetchQaCards, parseAssignee, parsePoints, qaArrivals } from "@/lib/trello";
 import { median, workingDaysSince } from "@/lib/cycle";
 import { signFeedbackLink } from "@/lib/session";
 import { CopyLinkButton } from "@/components/CopyLinkButton";
@@ -27,12 +27,15 @@ export default async function QaPage() {
   const typical = median(rows.flatMap((r) => (r.waiting == null ? [] : [r.waiting])));
 
   // Most cards first; cards without a known developer name in the title count as Unassigned.
-  const countByDeveloper = new Map<string, number>();
+  const totals = new Map<string, { tasks: number; points: number }>();
   for (const c of cards) {
     const developer = parseAssignee(c.name);
-    countByDeveloper.set(developer, (countByDeveloper.get(developer) ?? 0) + 1);
+    const t = totals.get(developer) ?? { tasks: 0, points: 0 };
+    totals.set(developer, { tasks: t.tasks + 1, points: t.points + (parsePoints(c.name) ?? 0) });
   }
-  const developerCounts = [...countByDeveloper].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const developerTotals = [...totals].sort((a, b) => b[1].tasks - a[1].tasks || a[0].localeCompare(b[0]));
+  const totalPoints = developerTotals.reduce((sum, [, t]) => sum + t.points, 0);
+  const summary = [["Total in QA", { tasks: cards.length, points: totalPoints }] as const, ...developerTotals];
 
   return (
     <main className="mx-auto max-w-5xl px-6 py-10">
@@ -43,14 +46,16 @@ export default async function QaPage() {
         the card leaves QA, until it&rsquo;s archived.
       </p>
       {cards.length > 0 && (
-        <div className="card mb-6 flex flex-wrap items-center gap-x-8 gap-y-4">
-          {[["Total in QA", cards.length] as const, ...developerCounts].map(([label, count]) => (
-            <div key={label}>
-              <div className="body-small">{label}</div>
-              <div className="page-title-main">{count}</div>
-            </div>
+        <p className="body-small mb-2 flex flex-wrap gap-x-5 gap-y-1">
+          {summary.map(([label, t]) => (
+            <span key={label}>
+              {label}:{" "}
+              <span style={{ color: "var(--sand-70)", fontWeight: "var(--weight-medium)" }}>
+                {t.tasks} {t.tasks === 1 ? "task" : "tasks"}, {t.points} {t.points === 1 ? "pt" : "pts"}
+              </span>
+            </span>
           ))}
-        </div>
+        </p>
       )}
       {typical != null && (
         <p className="body-small mb-4">

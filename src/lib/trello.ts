@@ -168,7 +168,7 @@ export function parseAssignee(title: string) {
   return match ?? "Unassigned";
 }
 
-function parsePoints(title: string) {
+export function parsePoints(title: string) {
   const matches = [...title.matchAll(/\((\d+)\)/g)];
   if (matches.length === 0) return null;
   return Number(matches[matches.length - 1][1]);
