@@ -2,6 +2,7 @@ import { fetchQaCards, parseAssignee, parsePoints, qaArrivals } from "@/lib/trel
 import { median, workingDaysSince } from "@/lib/cycle";
 import { signFeedbackLink } from "@/lib/session";
 import { CopyLinkButton } from "@/components/CopyLinkButton";
+import { HiddenSummary } from "@/components/HiddenSummary";
 
 export const dynamic = "force-dynamic";
 
@@ -37,26 +38,28 @@ export default async function QaPage() {
   const totalPoints = developerTotals.reduce((sum, [, t]) => sum + t.points, 0);
   const summary = [["Total in QA", { tasks: cards.length, points: totalPoints }] as const, ...developerTotals];
 
+  const summaryLine = cards.length > 0 && (
+    <p className="body-small mb-2 flex flex-wrap gap-x-5 gap-y-1">
+      {summary.map(([label, t]) => (
+        <span key={label}>
+          {label}:{" "}
+          <span style={{ color: "var(--sand-70)", fontWeight: "var(--weight-medium)" }}>
+            {t.tasks} {t.tasks === 1 ? "task" : "tasks"}, {t.points} {t.points === 1 ? "pt" : "pts"}
+          </span>
+        </span>
+      ))}
+    </p>
+  );
+
   return (
     <main className="mx-auto max-w-5xl px-6 py-10">
-      <h1 className="page-title-main mb-1">QA feedback</h1>
-      <p className="breadcrumb mb-6">
-        Cards in the In QA list, loaded live from Trello. Copy a task&rsquo;s message and paste it into the team chat, or send it to whoever should review
-        it. Each submission is added to the card as a comment with the person&rsquo;s name. Links keep working after
-        the card leaves QA, until it&rsquo;s archived.
-      </p>
-      {cards.length > 0 && (
-        <p className="body-small mb-2 flex flex-wrap gap-x-5 gap-y-1">
-          {summary.map(([label, t]) => (
-            <span key={label}>
-              {label}:{" "}
-              <span style={{ color: "var(--sand-70)", fontWeight: "var(--weight-medium)" }}>
-                {t.tasks} {t.tasks === 1 ? "task" : "tasks"}, {t.points} {t.points === 1 ? "pt" : "pts"}
-              </span>
-            </span>
-          ))}
+      <HiddenSummary title="QA feedback" summary={summaryLine}>
+        <p className="breadcrumb mb-6">
+          Cards in the In QA list, loaded live from Trello. Copy a task&rsquo;s message and paste it into the team chat, or send it to whoever should review
+          it. Each submission is added to the card as a comment with the person&rsquo;s name. Links keep working after
+          the card leaves QA, until it&rsquo;s archived.
         </p>
-      )}
+      </HiddenSummary>
       {typical != null && (
         <p className="body-small mb-4">
           Waiting is working days (weekends excluded) since the card last moved into QA, longest first. Typical wait right
