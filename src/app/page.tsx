@@ -15,7 +15,7 @@ import {
   untilToday,
   daysAgo,
 } from "@/lib/quarter";
-import { BUG_CAPS, TASK_SIZES, taskSize } from "@/lib/targets";
+import { bugCaps, TASK_SIZES, taskSize } from "@/lib/targets";
 import { BreakdownTable } from "@/components/BreakdownTable";
 import { CycleTimeTable } from "@/components/CycleTimeTable";
 import { QuarterComparison } from "@/components/QuarterComparison";
@@ -223,6 +223,7 @@ export default async function DashboardPage({
     { key: "Unclassified", label: "Unclassified", pill: "pill-default" },
   ];
 
+  const caps = bugCaps(targetQuarter);
   const bugCounts = { High: 0, Medium: 0, Low: 0 };
   for (const t of bugsInRange) {
     if (t.severity && t.severity in bugCounts) bugCounts[t.severity as keyof typeof bugCounts]++;
@@ -490,9 +491,9 @@ export default async function DashboardPage({
             of inventing a bar visual (proposed token 1a-quota-row). */}
         <div className="mb-6">
           {[
-            { label: "High severity", count: bugCounts.High, cap: BUG_CAPS.High },
-            { label: "Medium severity", count: bugCounts.Medium, cap: BUG_CAPS.Medium },
-            { label: "Low severity", count: bugCounts.Low, cap: BUG_CAPS.Low },
+            { label: "High severity", count: bugCounts.High, cap: caps.High },
+            { label: "Medium severity", count: bugCounts.Medium, cap: caps.Medium },
+            { label: "Low severity", count: bugCounts.Low, cap: caps.Low },
           ].map((row, i) => (
             <div key={row.label} style={i < 2 ? { borderBottom: "1px solid var(--sand-20)" } : undefined}>
               <CapBar label={row.label} count={row.count} cap={row.cap} />

@@ -1,4 +1,8 @@
-export const BUG_CAPS = {High: 4, Medium: 6, Low: 10} as const;
+// Most bugs allowed per severity in a quarter ("2026-Q4"). Tightened from Q4 2026, matching the
+// Tech goals in the Hotsourced hub; earlier quarters keep the limits they were measured against.
+export function bugCaps(quarter: string) {
+  return quarter < "2026-Q4" ? { High: 4, Medium: 6, Low: 10 } : { High: 2, Medium: 3, Low: 5 };
+}
 export const AUDIT_MAJOR_TARGET = 1;
 export const AUDIT_MINOR_TARGET = 3;
 
