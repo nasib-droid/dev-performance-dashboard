@@ -4,7 +4,8 @@ import { COOKIE_NAME, isValidSession } from "@/lib/session";
 export async function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl;
   // /feedback/<card>/<sig> is public; the page and its action check the signed link themselves.
-  if (pathname.startsWith("/login") || pathname.startsWith("/feedback/")) return NextResponse.next();
+  // /api/hub/<key> is called by a Claude connector, which can't log in; the route checks the key itself.
+  if (["/login", "/feedback/", "/api/hub/"].some((p) => pathname.startsWith(p))) return NextResponse.next();
 
   const cookie = req.cookies.get(COOKIE_NAME)?.value;
   if (await isValidSession(cookie)) return NextResponse.next();

@@ -31,6 +31,8 @@ Open [http://localhost:3000](http://localhost:3000) — you'll be redirected to 
 
 **Days off:** the Days off page (`/days-off`) logs leave per developer and public holidays for everyone. They're taken out of points per working day and the pace projection. The QA feedback page also shows how many working days each card has been waiting in QA.
 
+**Hotsourced hub:** `/api/hub/<HUB_KEY>` is a read-only connector (MCP server) for claude.ai that gives the company hub the Tech team totals: story points, bugs by severity and audit issues. It never returns names or per-developer figures. `HUB_KEY` is a random secret of at least 32 characters; without it the endpoint is off. Anyone with the full URL can read the totals, so treat it like a password.
+
 Optional: set `GOOGLE_CHAT_WEBHOOK_URL` to a Google Chat incoming webhook to get a message for every submission. Use a space that only you are in, so the alerts stay private. Without it, no alerts are sent.
 
 `npm run check` runs the self-checks: cycle-time and working-day maths, days off and pace, quarter navigation, and the Google Chat alert.
